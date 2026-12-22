@@ -22,37 +22,31 @@ function squareBounds(minX: number, maxX: number, minY: number, maxY: number, fl
   return { minX: cx - half, maxX: cx + half, minY: cy - half, maxY: cy + half }
 }
 
-/** Camera target: system view that opens as the flown trail grows. */
+/** Camera target: frame the flown trail. L2 keeps Sun/Earth; L4 stays on the neighborhood until the end. */
 export function plotBounds(data: LagrangeData, caseKey: CaseKey, sample: ProbeSample): PlotBounds {
   const series = data.cases[caseKey]
   const end = Math.max(1, Math.min(sample.index + 1, series.x.length))
   const xs = series.x.slice(0, end)
   const ys = series.y.slice(0, end)
-  const marker = caseKey.startsWith('l4') ? data.bodies.l4 : data.bodies.l2
-  xs.push(sample.x, data.bodies.sun[0], data.bodies.earth[0], marker[0])
-  ys.push(sample.y, data.bodies.sun[1], data.bodies.earth[1], marker[1])
+  const local = caseKey.startsWith('l4')
+  const duration = data.t[data.t.length - 1] ?? 0
+  const zoomedOut = local && sample.t >= duration - 1e-6
+  const marker = local ? data.bodies.l4 : data.bodies.l2
+  xs.push(sample.x, marker[0])
+  ys.push(sample.y, marker[1])
+  if (!local || zoomedOut) {
+    xs.push(data.bodies.sun[0], data.bodies.earth[0])
+    ys.push(data.bodies.sun[1], data.bodies.earth[1])
+  }
 
   let minX = Math.min(...xs)
   let maxX = Math.max(...xs)
   let minY = Math.min(...ys)
   let maxY = Math.max(...ys)
-  const padX = (maxX - minX) * 0.18 || 0.08
-  const padY = (maxY - minY) * 0.18 || 0.08
-  const floor = caseKey.startsWith('l4') ? 0.62 : 0.28
+  const padX = (maxX - minX) * 0.18 || (local && !zoomedOut ? 0.003 : 0.08)
+  const padY = (maxY - minY) * 0.18 || (local && !zoomedOut ? 0.003 : 0.08)
+  const floor = local && !zoomedOut ? 0.004 : local ? 0.62 : 0.28
   return squareBounds(minX - padX, maxX + padX, minY - padY, maxY + padY, floor)
-}
-
-function neighborhoodBounds(data: LagrangeData, caseKey: CaseKey): PlotBounds {
-  const series = data.cases[caseKey]
-  const xs = [...series.x, data.bodies.l4[0]]
-  const ys = [...series.y, data.bodies.l4[1]]
-  let minX = Math.min(...xs)
-  let maxX = Math.max(...xs)
-  let minY = Math.min(...ys)
-  let maxY = Math.max(...ys)
-  const padX = (maxX - minX) * 0.35 || 0.012
-  const padY = (maxY - minY) * 0.35 || 0.012
-  return squareBounds(minX - padX, maxX + padX, minY - padY, maxY + padY, 0.02)
 }
 
 function easeBounds(current: PlotBounds, target: PlotBounds, dt: number): PlotBounds {
@@ -98,24 +92,41 @@ function mapper(bounds: PlotBounds, x0: number, y0: number, w: number, h: number
   return { sx, sy }
 }
 
+function inView(x: number, y: number, bounds: PlotBounds, pad = 0.08) {
+  const dx = (bounds.maxX - bounds.minX) * pad
+  const dy = (bounds.maxY - bounds.minY) * pad
+  return x >= bounds.minX - dx && x <= bounds.maxX + dx && y >= bounds.minY - dy && y <= bounds.maxY + dy
+}
+
+function axisTicks(min: number, max: number, count = 4) {
+  const span = max - min
+  if (!(span > 0)) return [min]
+  const raw = span / count
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((s) => s * mag).find((s) => s >= raw * 0.9) ?? mag * 10
+  const start = Math.ceil((min + step * 0.15) / step) * step
+  const ticks: number[] = []
+  for (let v = start; v <= max - step * 0.15; v += step) ticks.push(Number(v.toFixed(8)))
+  return ticks
+}
+
+function tickLabel(v: number, span: number) {
+  if (span < 0.02) return v.toFixed(4)
+  if (span < 0.2) return v.toFixed(3)
+  return v.toFixed(2)
+}
+
 export function OrbitPlot({ data, caseKey, sample }: Props) {
   const w = 640
   const h = 420
-  const m = 36
+  const localCase = caseKey.startsWith('l4')
+  const m = localCase ? 50 : 36
   const target = plotBounds(data, caseKey, sample)
   const targetRef = useRef(target)
   targetRef.current = target
   const sampleRef = useRef(sample)
   sampleRef.current = sample
   const [view, setView] = useState(target)
-  const caseRef = useRef(caseKey)
-
-  useEffect(() => {
-    if (caseRef.current !== caseKey) {
-      caseRef.current = caseKey
-      setView(targetRef.current)
-    }
-  }, [caseKey])
 
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -153,6 +164,8 @@ export function OrbitPlot({ data, caseKey, sample }: Props) {
   const { sx, sy } = mapper(b, m, m, w - 2 * m, h - 2 * m)
   const sunXY = { x: sx(data.bodies.sun[0]), y: sy(data.bodies.sun[1]) }
   const earthXY = { x: sx(data.bodies.earth[0]), y: sy(data.bodies.earth[1]) }
+  const sunOn = inView(data.bodies.sun[0], data.bodies.sun[1], b)
+  const earthOn = inView(data.bodies.earth[0], data.bodies.earth[1], b)
   const orbitR = Math.hypot(earthXY.x - sunXY.x, earthXY.y - sunXY.y)
   const marker = caseKey.startsWith('l4') ? data.bodies.l4 : data.bodies.l2
   const markerXY = { x: sx(marker[0]), y: sy(marker[1]) }
@@ -160,12 +173,10 @@ export function OrbitPlot({ data, caseKey, sample }: Props) {
   const local = caseKey.startsWith('l4')
   const series = data.cases[caseKey]
   const trail = trailPath(series, sample, sx, sy)
-
-  const inset = local ? neighborhoodBounds(data, caseKey) : null
-  const insetBox = { x: 468, y: 34, w: 152, h: 132 }
-  const insetMap = inset
-    ? mapper(inset, insetBox.x + 8, insetBox.y + 16, insetBox.w - 16, insetBox.h - 24)
-    : null
+  const span = b.maxX - b.minX
+  const neighborhood = local && span < 0.2
+  const xTicks = neighborhood ? axisTicks(b.minX, b.maxX) : []
+  const yTicks = neighborhood ? axisTicks(b.minY, b.maxY) : []
 
   return (
     <svg className="orbit-plot" viewBox={`0 0 ${w} ${h}`} role="img" aria-label="Rotating-frame orbit">
@@ -184,8 +195,28 @@ export function OrbitPlot({ data, caseKey, sample }: Props) {
       </defs>
       <rect width={w} height={h} fill="url(#plot-sky)" />
       <g clipPath="url(#plot-clip)">
-        <circle cx={sunXY.x} cy={sunXY.y} r={orbitR} className="orbit-guide" />
-        <circle cx={sunXY.x} cy={sunXY.y} r={34} fill="url(#sun-glow)" />
+        {neighborhood
+          ? xTicks.map((x) => (
+              <g key={`x-${x}`}>
+                <line x1={sx(x)} y1={m} x2={sx(x)} y2={h - m} className="orbit-axis" />
+                <text x={sx(x)} y={h - 14} textAnchor="middle" className="orbit-tick mono">
+                  {tickLabel(x, span)}
+                </text>
+              </g>
+            ))
+          : null}
+        {neighborhood
+          ? yTicks.map((y) => (
+              <g key={`y-${y}`}>
+                <line x1={m} y1={sy(y)} x2={w - m} y2={sy(y)} className="orbit-axis" />
+                <text x={m - 6} y={sy(y) + 3} textAnchor="end" className="orbit-tick mono">
+                  {tickLabel(y, span)}
+                </text>
+              </g>
+            ))
+          : null}
+        {sunOn && earthOn ? <circle cx={sunXY.x} cy={sunXY.y} r={orbitR} className="orbit-guide" /> : null}
+        {sunOn ? <circle cx={sunXY.x} cy={sunXY.y} r={34} fill="url(#sun-glow)" /> : null}
         <circle
           cx={markerXY.x}
           cy={markerXY.y}
@@ -193,58 +224,30 @@ export function OrbitPlot({ data, caseKey, sample }: Props) {
           className={local ? 'mark-l4' : 'mark-l2'}
         />
         <path d={trail} className="orbit-trail" fill="none" />
-        <circle cx={sunXY.x} cy={sunXY.y} r={14} className="body-sun" />
-        <circle cx={earthXY.x} cy={earthXY.y} r={7} className="body-earth" />
+        {sunOn ? <circle cx={sunXY.x} cy={sunXY.y} r={14} className="body-sun" /> : null}
+        {earthOn ? <circle cx={earthXY.x} cy={earthXY.y} r={7} className="body-earth" /> : null}
         <circle cx={probeXY.x} cy={probeXY.y} r={8.5} className="body-probe-ring" />
         <circle cx={probeXY.x} cy={probeXY.y} r={4.2} className="body-probe" />
-        <text x={sunXY.x} y={sunXY.y + 28} textAnchor="middle" className="orbit-body-label">
-          Sun
-        </text>
-        <text x={earthXY.x} y={earthXY.y + 22} textAnchor="middle" className="orbit-body-label">
-          Earth
-        </text>
+        {sunOn ? (
+          <text x={sunXY.x} y={sunXY.y + 28} textAnchor="middle" className="orbit-body-label">
+            Sun
+          </text>
+        ) : null}
+        {earthOn ? (
+          <text x={earthXY.x} y={earthXY.y + 22} textAnchor="middle" className="orbit-body-label">
+            Earth
+          </text>
+        ) : null}
         {local ? (
           <text x={markerXY.x + 10} y={markerXY.y - 10} className="orbit-body-label">
             L4
           </text>
         ) : null}
       </g>
-      {inset && insetMap ? (
-        <g className="orbit-inset">
-          <rect
-            x={insetBox.x}
-            y={insetBox.y}
-            width={insetBox.w}
-            height={insetBox.h}
-            rx="6"
-            className="orbit-inset-frame"
-          />
-          <text x={insetBox.x + 8} y={insetBox.y + 13} className="orbit-plot-label mono">
-            L4 zoom
-          </text>
-          <path
-            d={trailPath(series, sample, insetMap.sx, insetMap.sy)}
-            className="orbit-trail"
-            fill="none"
-          />
-          <circle
-            cx={insetMap.sx(data.bodies.l4[0])}
-            cy={insetMap.sy(data.bodies.l4[1])}
-            r={3}
-            className="mark-l4"
-          />
-          <circle
-            cx={insetMap.sx(sample.x)}
-            cy={insetMap.sy(sample.y)}
-            r={3.4}
-            className="body-probe"
-          />
-        </g>
-      ) : null}
       <text x={m} y={22} className="orbit-plot-label mono">
-        {data.meta.model}
+        {neighborhood ? 'L4 neighborhood · rotating frame' : data.meta.model}
       </text>
-      <text x={w - m} y={h - 14} textAnchor="end" className="orbit-plot-label mono">
+      <text x={w - m} y={neighborhood ? 22 : h - 14} textAnchor="end" className="orbit-plot-label mono">
         t = {sample.t.toFixed(2)} yr
       </text>
     </svg>

@@ -442,14 +442,14 @@ main {
   stroke-linejoin: round;
 }
 
-.orbit-inset-frame {
-  fill: #061624;
-  stroke: rgba(126, 200, 227, 0.4);
+.orbit-axis {
+  stroke: rgba(126, 200, 227, 0.12);
   stroke-width: 1;
 }
 
-.orbit-inset .orbit-trail {
-  stroke-width: 1.5;
+.orbit-tick {
+  fill: #7f97ad;
+  font-size: 9px;
 }
 
 .body-sun {
